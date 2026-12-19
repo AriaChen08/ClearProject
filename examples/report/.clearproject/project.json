@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "name": "report",
+  "reviewed": true,
+  "ignore": [],
+  "protected": [
+    "sources"
+  ],
+  "entries": [
+    {
+      "path": "export.py",
+      "role": "work",
+      "purpose": "报告生成入口"
+    },
+    {
+      "path": "manuscript",
+      "role": "work",
+      "purpose": "可编辑正文"
+    },
+    {
+      "path": "output",
+      "role": "output",
+      "purpose": "报告导出结果",
+      "derived_from": [
+        "manuscript",
+        "export.py"
+      ]
+    },
+    {
+      "path": "sources",
+      "role": "source",
+      "purpose": "教学来源材料"
+    }
+  ],
+  "verify": [
+    [
+      "python3",
+      "export.py"
+    ]
+  ]
+}

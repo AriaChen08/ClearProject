@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="clearproject-token" content="__CAPABILITY__" />
+    <title>ClearProject 项目协作工作台</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="topbar-inner">
+          <a class="brand" href="/">ClearProject<span>项目工作台</span></a>
+          <nav id="navigation" aria-label="工作台导航"></nav>
+          <details class="workbench-about"><summary>关于工作台</summary><p>查看目录、进度和改动。需要调整时，回到原来的 AI 对话继续。</p></details>
+          <div class="header-actions">
+            <span id="connection" role="status">连接中</span>
+            <button id="refresh" class="quiet" type="button">刷新</button>
+          </div>
+        </div>
+      </header>
+      <main>
+        <div id="notice" role="status" aria-live="polite"></div>
+        <div id="content"><p class="loading">正在读取项目，请稍候…</p></div>
+      </main>
+    </div>
+    <dialog id="modal" aria-labelledby="modal-title"><div id="modal-content"></div></dialog>
+    <noscript>工作台需要浏览器启用 JavaScript。你也可以使用命令行。</noscript>
+  </body>
+</html>

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "name": "website",
+  "reviewed": true,
+  "ignore": [],
+  "protected": [],
+  "entries": [
+    {
+      "path": "site",
+      "role": "work",
+      "purpose": "网页当前有效实现"
+    },
+    {
+      "path": "validate.py",
+      "role": "work",
+      "purpose": "页面入口验证"
+    }
+  ],
+  "verify": [
+    [
+      "python3",
+      "validate.py"
+    ]
+  ]
+}

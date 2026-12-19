@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clearproject"
+version = "0.5.0"
+description = "Portable, local project governance for human-AI collaboration"
+requires-python = ">=3.9"
+dependencies = []
+readme = "README.md"
+license = {file = "LICENSE"}
+
+[project.scripts]
+clearproject = "clearproject.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+clearproject = ["web/*.html", "web/*.css", "web/*.js"]
+
+[tool.setuptools.data-files]
+"share/clearproject/skill/clearproject" = ["skill/clearproject/SKILL.md"]
+"share/clearproject/skill/clearproject/agents" = ["skill/clearproject/agents/openai.yaml"]

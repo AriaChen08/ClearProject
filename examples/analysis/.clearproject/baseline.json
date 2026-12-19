@@ -1,0 +1,10 @@
+{
+  "files": {
+    "analyze.py": "6975a0ff54e7e4d8c2949ee15b085cd7975ea412047dabe1d0fc047cc28bfddc",
+    "data/raw.csv": "2ad4280defd1e326bd0441a6c8facd8c9d2d4370f7a8a9cdf43f95e7db78ff8f",
+    "results/summary.json": "c91cd237cfc0bfe670a4b1d03dd4267a81d40327a9410d1814eabe94c6006b09"
+  },
+  "protected": [
+    "data"
+  ]
+}

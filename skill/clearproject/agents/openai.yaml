@@ -1,0 +1,4 @@
+interface:
+  display_name: "ClearProject 项目协作"
+  short_description: "接入本地项目、对齐开发路线并记录可核对的进度和文件改动"
+  default_prompt: "使用 $clearproject 完成我接下来描述的项目需求。"

@@ -1,0 +1,11 @@
+{
+  "files": {
+    "export.py": "1e26514f9b9ac32d98391645fa48a46b5c451351223d6eb5d540928b904f4208",
+    "manuscript/report.txt": "9bb000556543bbbabdacf4b5e0db28d934a5b6ee0cfd6b89da379fa75a964ebf",
+    "output/report.txt": "53f57d71c5ee4a38bb5ab69ba8b0f0bc06188a1b59fd7619497cdd38a1c149d2",
+    "sources/notes.txt": "feb1a6d526701b6db0c68cc7d7f9682aef7c4427359d7cfb4ccc30333a24a126"
+  },
+  "protected": [
+    "sources"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "note": "核对原始数据、分析脚本与结果的生成关系，形成统一交付入口。",
+  "report": {
+    "findings": [],
+    "changes": {
+      "added": [],
+      "modified": [],
+      "deleted": []
+    },
+    "passed": true
+  }
+}

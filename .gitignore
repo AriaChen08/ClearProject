@@ -1,0 +1,25 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+build/
+dist/
+
+/output/
+~$*
+
+# Local state, credentials and course deliverables
+.DS_Store
+.env
+.env.*
+/.clearproject/
+/AGENTS.md
+/assets/course/
+/coursework/
+/docs/*.docx
+/scripts/author_deck.mjs
+/scripts/build_*.py
+/scripts/package_submission.py
+/scripts/visuals.py
+/skill/**/local-install.json
+/assets/evidence/

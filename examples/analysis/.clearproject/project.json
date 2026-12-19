@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "name": "analysis",
+  "reviewed": true,
+  "ignore": [],
+  "protected": [
+    "data"
+  ],
+  "entries": [
+    {
+      "path": "analyze.py",
+      "role": "work",
+      "purpose": "分析复现入口"
+    },
+    {
+      "path": "data",
+      "role": "source",
+      "purpose": "原始分析数据"
+    },
+    {
+      "path": "results",
+      "role": "output",
+      "purpose": "分析生成结果",
+      "derived_from": [
+        "data",
+        "analyze.py"
+      ]
+    }
+  ],
+  "verify": [
+    [
+      "python3",
+      "analyze.py"
+    ]
+  ]
+}
