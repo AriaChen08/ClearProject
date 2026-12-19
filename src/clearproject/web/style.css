@@ -833,3 +833,22 @@ dialog { border-radius: 18px; box-shadow: 0 24px 100px #0003; }
   .history-note { font-size: 13px; }
   .brand span { display: none; }
 }
+
+/* Keep the language picker reachable on short screens and narrow windows. */
+@media (min-width: 901px) {
+  .topbar { overflow-y: auto; }
+  #language { margin: 14px 8px 0; width: calc(100% - 16px); }
+}
+#language { font-size: 14px; padding: 6px 9px; min-height: 32px; }
+@media (max-width: 900px) {
+  .topbar-inner { grid-template-columns: 1fr auto auto; }
+  #language { grid-row: 1; grid-column: 2; width: auto; }
+  .header-actions { grid-column: 3; }
+}
+@media (max-width: 580px) {
+  #connection { display: none; }
+  .topbar-inner { padding-inline: 12px; gap: 5px; }
+  .brand { font-size: 19px; }
+  #language { font-size: 13px; padding: 4px; }
+}
+:lang(en) .change-kind { min-width: 6em; }

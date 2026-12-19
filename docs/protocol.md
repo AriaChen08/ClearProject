@@ -41,7 +41,7 @@
 clearproject status --root /项目
 clearproject link-agent --root /项目 --assistant claude
 clearproject connect --root /项目
-clearproject context --root /项目
+clearproject context --root /项目 --language zh
 clearproject diff --root /项目 --path report.md
 clearproject history --root /项目
 clearproject proposal --root /项目 --proposal-id 提案ID
@@ -93,3 +93,7 @@ clearproject proposal --root /项目 --proposal-id 提案ID
 规则检查不理解全部业务语义，actor 也不提供身份认证。程序验证通过表示配置命令返回成功，是否覆盖完成标准由使用者核对。浏览器演示和单元测试属于开发检查，不能转述为真人效率研究。
 
 逐轮比较可以用 `diff --path 文件 --ref 前一节点ID --to 本轮节点ID`，省略 `--to` 时仍比较当前磁盘文件。HTTP 对应 `/api/file?path=文件&ref=前一节点&to=本轮节点`。`checkpoint` 与 `progress ready` 不改变 accepted；历史按状态事件中的提交凭据发布，写入冲突或中断产生的未提交节点不在历史列表展示。
+
+## 工作台语言同步
+
+接续时以用户当前交流语言调用 `context --root <项目目录> --language zh` 或 `--language en`。省略参数时只读，不覆盖之前的语言。成功读取上下文后才更新项目的 `.clearproject/language.json`。该偏好不改变协作令牌、检查基准或历史。经过工作台鉴权的 `GET /api/language` 返回 language 和项目路径指纹 project。手动界面选择保存在本机浏览器，优先于项目语言及浏览器默认值。

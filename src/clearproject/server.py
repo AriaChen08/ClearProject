@@ -21,6 +21,7 @@ from .workspace import Workspace
 
 WEB = Path(__file__).parent / 'web'
 MAX_BODY = 2 * 1024 * 1024
+WORKBENCH_API = 2  # Require language sync support when reusing a running server.
 WORKBENCH_FILE = '.clearproject/workbench.json'
 
 
@@ -41,7 +42,7 @@ def running_workbench(root):
         instance = record.get('instance')
         if type(port) is not int or not 1 <= port <= 65535 or not isinstance(instance, str):
             return None
-        expected = {'instance': instance, 'project_id': fingerprint(str(root))}
+        expected = {'api': WORKBENCH_API, 'instance': instance, 'project_id': fingerprint(str(root))}
         connection = http.client.HTTPConnection('127.0.0.1', port, timeout=.4)
         try:
             connection.request('GET', '/api/instance')
@@ -139,18 +140,21 @@ class Handler(BaseHTTPRequestHandler):
             url = urllib.parse.urlsplit(self.path)
             q = urllib.parse.parse_qs(url.query)
             if url.path == '/api/instance':
-                return self.send({'instance': self.server.instance,
+                return self.send({'api': WORKBENCH_API, 'instance': self.server.instance,
                                   'project_id': fingerprint(str(self.server.workspace.root))})
-            if url.path in ('/', '/app.js', '/style.css'):
+            if url.path in ('/', '/app.js', '/i18n.js', '/style.css'):
                 name = 'index.html' if url.path == '/' else url.path[1:]
                 data = (WEB / name).read_bytes()
                 if name == 'index.html':
                     data = data.replace(b'__CAPABILITY__', self.server.capability.encode())
                 content_type = {'index.html': 'text/html; charset=utf-8', 'app.js': 'text/javascript; charset=utf-8',
+                                'i18n.js': 'text/javascript; charset=utf-8',
                                 'style.css': 'text/css; charset=utf-8'}[name]
                 return self.send(data, content_type=content_type)
             self.authorize(query=url.path == '/api/download')
             ws = self.server.workspace
+            if url.path == '/api/language':
+                return self.send({'language': ws.language(), 'project': fingerprint(str(ws.root))})
             if url.path == '/api/state':
                 return self.send(ws.view())
             if url.path == '/api/connect':

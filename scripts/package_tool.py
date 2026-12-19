@@ -7,7 +7,7 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-TOP = ('README.md', 'LICENSE', 'pyproject.toml', 'run.py', 'Start-Windows.cmd', 'Start-macOS.command', '.gitignore')
+TOP = ('README.md', 'README.en.md', 'LICENSE', 'pyproject.toml', 'run.py', 'Start-Windows.cmd', 'Start-macOS.command', '.gitignore')
 DIRECTORIES = ('src', 'skill', 'tests', 'examples')
 CI = '.github/workflows/test.yml' if (ROOT / '.github/workflows/test.yml').is_file() else '.github/test.yml'
 EXTRA = (CI, 'docs/protocol.md', 'scripts/package_tool.py', 'scripts/validate_cases.py', 'scripts/demo_maintenance.py')

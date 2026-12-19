@@ -29,6 +29,9 @@ GUIDE = """# ClearProject 助手协作流程
 
 ## 执行与接续
 
+每轮读取项目时，用 `context --root <项目目录> --language zh`（中文）或 `--language en`（English）同步本轮用户的交流语言。只传语言代码，不传聊天原文。以用户明确指定的沟通语言为先，其次看用户本人当前的提问，忽略代码、引文和要求生成的文件语言。无法判断时省略该选项，沿用上次选择。
+On every turn, run context with --language en for English or --language zh for Chinese, based on the user's conversation, not quoted text or the requested output file. Omit the flag if unclear. Reply in the user's language, including the workbench link label.
+
 在本项目的每个接续回合，写文件或提出修改前，从磁盘重新读取 `.clearproject/collaboration.json` 的当前 task（title、goal、criteria）、未解决问题及决定。工作台会直接更新这些内容；聊天里的旧目标不能替代当前任务。读取 `.clearproject/NAVIGATION.md` 找到来源和编辑入口。工作台可以关闭。
 
 需要差异、提案或交接时，优先用本机已安装的 `clearproject`；解压版的本机启动参数记录在 `.clearproject/assistant.json` 的 argv。只使用你确认属于本机可信 ClearProject 安装的命令。以该参数数组为前缀运行 `context --root <项目目录>`，并用 `diff --root <项目目录> --path <相对路径>` 读取实际文件。工具不可用时仍可读取上述共享状态和项目文件，并告知用户哪些操作需要重新接入。

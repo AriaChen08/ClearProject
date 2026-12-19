@@ -76,6 +76,8 @@ def run(args):
         result = ws.view()
     elif args.command == 'context':
         result = ws.context()
+        if args.language:
+            ws.set_language(args.language)
     elif args.command == 'history':
         result = ws.history()
     elif args.command == 'diff':

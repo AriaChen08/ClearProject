@@ -321,6 +321,23 @@ class Workspace:
             self._save(s, 'decision', actor, text)
         return self.view()
 
+    def language(self):
+        # UI preferences must not invalidate review tokens or become project history.
+        path = self.meta / 'language.json'
+        if cli.is_redirect(path) or not path.is_file():
+            return None
+        try:
+            value = json_read(path)
+        except (OSError, ValueError):
+            return None
+        return value if value in ('zh', 'en') else None
+
+    def set_language(self, language):
+        if language not in ('zh', 'en') or not (self.meta / 'project.json').is_file():
+            raise ValueError('Expected an initialized project and zh or en')
+        if self.language() != language:
+            json_write(self.meta / 'language.json', language)
+
     def context(self):
         view = self.view()
         if not view['configured']:
@@ -332,6 +349,10 @@ class Workspace:
         paths = changes['added'] + changes['modified'] + changes['deleted']
         diffs = []
         for path in paths[:30]:
+            if not accepted and path not in records:
+                # A legacy hash baseline can identify deletions but has no text to diff.
+                diffs.append({'path': path, 'diff': None, 'truncated': False})
+                continue
             details = self._file_details(path, records, accepted, token)
             diff = details['diff']
             diffs.append({'path': path, 'diff': diff[:4000] if diff is not None else None,

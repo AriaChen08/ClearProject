@@ -54,6 +54,32 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.request('GET', '/api/state', extra={'Host': 'evil.example'})[0], 403)
         self.assertEqual(self.request('GET', '/api/state')[0], 200)
 
+    def test_conversation_language_is_project_scoped_and_does_not_change_history(self):
+        ws = self.server.workspace
+        before = ws.view()
+        self.assertEqual(self.request('GET', '/api/language', auth=False)[0], 403)
+        self.assertEqual(self.request('GET', '/i18n.js', auth=False)[0], 200)
+        for flag, expected in [(None, None), ('en', 'en'), (None, 'en'), ('zh', 'zh')]:
+            args = ['context', '--root', str(self.root)]
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(args + (['--language', flag] if flag else [])), 0)
+            response = json.loads(self.request('GET', '/api/language')[1])
+            self.assertEqual(response['language'], expected)
+            self.assertEqual(ws.view()['token'], before['token'])
+            self.assertEqual(ws.view()['state'], before['state'])
+        with self.assertRaises(ValueError):
+            ws.set_language('not a language')
+        self.assertEqual(ws.language(), 'zh')
+        other = create_demo(Path(self.temp.name) / 'second')
+        self.assertFalse((other / '.clearproject/language.json').exists())
+
+    def test_legacy_deletion_does_not_block_context(self):
+        ws = self.server.workspace
+        path = self.root / 'report.md'
+        json_write(ws.meta / 'baseline.json', {'files': {'report.md': 'old'}, 'protected': []})
+        path.unlink()
+        self.assertIn('report.md', ws.context()['unreviewed_changes']['deleted'])
+
     def test_manual_checkpoint_and_historical_comparison_over_http(self):
         view = self.server.workspace.view()
         status, raw, _ = self.request('POST', '/api/checkpoint', {'expected': view['token'], 'note': '网页手动保存'})
