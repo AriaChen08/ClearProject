@@ -2,6 +2,7 @@
 import copy
 import difflib
 import json
+import stat
 import uuid
 from pathlib import Path
 from . import cli, agent_link
@@ -10,6 +11,36 @@ from .storage import (Conflict, MAX_TEXT, atomic, change_set, changed, fingerpri
                       snapshot_text, store_snapshot, text_bytes)
 
 ACTORS = ('human', 'ai', 'unknown')
+AGREEMENT_KINDS = ('goal', 'plan', 'boundary', 'acceptance')
+
+
+def active_decisions(state):
+    # Existing projects have no replacement links. Never infer them from similar text.
+    replaced = {item.get('supersedes') for item in state['decisions']}
+    return [item for item in state['decisions'] if item['id'] not in replaced]
+
+
+def next_action(state, config, accepted, path, intent, confirmed):
+    """The assistant supplies scope from the dialogue. Disk constraints take precedence."""
+    task = state['task'] or {}
+    if path and any(cli.covered(path, p) for p in state.get('holds', [])):
+        return {'action': 'wait', 'reason': 'human_editing', 'path': path}
+    protected = config['protected'] + (accepted['config']['protected'] if accepted else [])
+    if path and (any(cli.covered(path, p) for p in protected) or any(
+            e['role'] == 'source' and cli.covered(path, e['path']) for e in config['entries'])):
+        return {'action': 'communicate', 'reason': 'protected', 'path': path}
+    if intent == 'unclear' or (intent != 'routine' and not confirmed):
+        return {'action': 'communicate', 'reason': intent}
+    if any(x['status'] == 'open' and x.get('task') in (None, task.get('id'))
+           for x in state.get('issues', [])):
+        return {'action': 'communicate', 'reason': 'open_issue'}
+    if task.get('status') == 'blocked':
+        return {'action': 'wait', 'reason': 'blocked'}
+    if not config['reviewed'] or not state['accepted']:
+        return {'action': 'communicate', 'reason': 'setup'}
+    if task.get('status') not in ('planned', 'active') and not confirmed:
+        return {'action': 'communicate', 'reason': 'scope'}
+    return {'action': 'act', 'reason': 'confirmed' if confirmed else 'routine'}
 
 
 class Workspace:
@@ -85,9 +116,16 @@ class Workspace:
         current_progress = None
         if progress and progress['task_basis'] == self._task_basis(s):
             current_progress = {**progress, 'files_changed': progress['file_basis'] != file_basis}
+        live = active_decisions(s)
+        # A round and the assistant's operating rules are not project commitments.
+        agreement = {kind: [d for d in live if d.get('kind') == kind] for kind in AGREEMENT_KINDS}
         return {'configured': True, 'root': str(self.root), 'assistants': {key: {'file': agent_link.guide_name(self.root, key),
                                             'ready': agent_link.link_ready(self.root, key)}
                                    for key in agent_link.ASSISTANTS}, 'config': c, 'state': s, 'token': token,
+                'mapped_directories': [
+                    {'path': e['path'], 'ignored': cli.ignored_path(e['path'], cli.DEFAULT_IGNORE + c['ignore'])}
+                    for e in c['entries'] if cli.safe_path(self.root, e['path']).is_dir()],
+                'active_decisions': live, 'agreement': agreement,
                 'files': public_files, 'report': report, 'task_changes': task_changes,
                 'configuration_changed': bool(accepted and c != accepted['config']),
                 'verification_current': verification_current, 'current_progress': current_progress,
@@ -211,11 +249,15 @@ class Workspace:
         return self.view()
 
     def _checkpoint(self, state, config, records, token, note, actor, kind, checks=''):
-        parent = state.get('latest_checkpoint') or state['accepted']
+        # A review during the first round can already include files just created.
+        # Preserve the task's starting point until there is a real checkpoint.
+        start = (state.get('task') or {}).get('start') if kind == 'round' else None
+        parent = state.get('latest_checkpoint') or start or state['accepted']
         previous = read_snapshot(self.root, parent) if parent else None
         ref = store_snapshot(self.root, config, records, actor, note, kind=kind, parent=parent,
                              sequence=state['revision'] + 1,
                              task=copy.deepcopy(state['task']), checks=checks,
+                             decisions=[d['id'] for d in active_decisions(state)],
                              changes=change_set(hashes(previous['files']) if previous else {}, hashes(records)))
         # An external editor can write while the snapshot is being saved.
         self._expect(token, self._capture()[3])
@@ -232,7 +274,37 @@ class Workspace:
             self._save(state, 'checkpoint', actor, note.strip(), reference=ref['id'])
         return self.view()
 
-    def task(self, expected, title, goal, criteria, actor='human'):
+    def _initial_agreement(self, state, agreement, required, actor, task_id):
+        live = active_decisions(state)
+        kinds = {item.get('kind') for item in live}
+        additions = []
+        if agreement is not None:
+            if not agreement or any(k not in AGREEMENT_KINDS for k in agreement):
+                raise ValueError('agreement 只接受 goal、plan、boundary、acceptance')
+            if kinds.intersection(agreement):
+                raise Conflict('已有该类项目协议，沿用原条目；变更用 decision 和 supersedes')
+            for kind, values in agreement.items():
+                if isinstance(values, str):
+                    values = [values]
+                if (not isinstance(values, list) or not values or (kind == 'goal' and len(values) != 1)
+                        or not all(isinstance(v, str) and v.strip() for v in values)):
+                    raise ValueError('项目目标须唯一，协议内容请逐条填写非空文本，未知项省略')
+                for text in dict.fromkeys(v.strip() for v in values):
+                    additions.append({'id': uuid.uuid4().hex, 'at': now(), 'actor': actor,
+                                      'task': task_id, 'kind': kind, 'text': text})
+            kinds.update(agreement)
+        if (required and not state['task'] and (self.meta / 'assistant.json').is_file()
+                and not {'goal', 'plan'}.issubset(kinds)):
+            raise ValueError('首次接入的助手请在 task 中补齐已确认的项目协议 agreement，'
+                             '例如 {"goal":"项目总目标","plan":["已确认的方案"],'
+                             '"boundary":["明确限制"],"acceptance":["验收标准"]}。'
+                             '已有类别沿用，后两项未知时省略，不用让用户重复填写。')
+        if additions:
+            state['decisions'].extend(additions)
+            state['decision_revision'] = additions[-1]['id']
+
+    def task(self, expected, title, goal, criteria, actor='human', agreement=None,
+             confirmation=None, *, require_agreement=False):
         if not title.strip() or not goal.strip() or not criteria or not all(isinstance(x, str) and x.strip() for x in criteria):
             raise ValueError('任务需要标题、目标和至少一条完成标准')
         with locked(self.root):
@@ -240,14 +312,24 @@ class Workspace:
             self._expect(expected, token)
             if s['task'] and s['task']['status'] == 'active':
                 raise ValueError('先完成或阻塞当前任务，避免覆盖进行中的目标')
+            if confirmation is not None and confirmation not in ('approved', 'delegated', 'existing'):
+                raise ValueError('无效的方案确认类型')
+            if require_agreement and not s['task'] and (self.meta / 'assistant.json').is_file() and not confirmation:
+                raise ValueError('首次开发请先给用户方案并停下等待答复。仅提出需求不等于批准。'
+                                 '已收到完整方案确认才在 task 传 confirmation="approved"，'
+                                 '明确委托直接执行用 delegated，已确认方案内小修用 existing。')
+            task_id = uuid.uuid4().hex
+            self._initial_agreement(s, agreement, require_agreement, actor, task_id)
             start = s['accepted']
             if start:
                 accepted = self._reference(s)
                 if c != accepted['config'] or hashes(records) != hashes(accepted['files']):
                     start = store_snapshot(self.root, c, records, actor, '记录创建任务时的文件')['id']
-            s['task'] = {'id': uuid.uuid4().hex, 'title': title, 'goal': goal, 'criteria': criteria,
+            s['task'] = {'id': task_id, 'title': title, 'goal': goal, 'criteria': criteria,
                          'status': 'planned', 'start': start, 'actor': actor, 'at': now()}
             s['verification'] = None
+            if confirmation:
+                s['task']['confirmation'] = confirmation
             self._save(s, 'task', actor, title, task=copy.deepcopy(s['task']))
         return self.view()
 
@@ -265,7 +347,8 @@ class Workspace:
             self._save(s, 'begin', actor, s['task']['title'])
         return self.context()
 
-    def progress(self, expected, phase, summary, checks='', next_step='', actor='ai'):
+    def progress(self, expected, phase, summary, checks='', next_step='', actor='ai', *,
+                 agreement_checked=False, require_agreement_check=False):
         if phase not in ('working', 'ready', 'blocked') or not summary.strip():
             raise ValueError('请填写进度说明并选择执行中、本轮已完成或待处理')
         if actor not in ACTORS:
@@ -298,6 +381,15 @@ class Workspace:
                         and prior.get('checks') == checks.strip()
                         and prior.get('next_step') == next_step.strip()):
                     return self.view()
+                # An assistant's attestation, not a second approval from the user.
+                if (require_agreement_check and task.get('confirmation') and not agreement_checked
+                        and any(e.get('phase') == 'ready' and e.get('task') == task['id']
+                                for e in state['events'])):
+                    raise ValueError('接续交付前请助手自行核对 context.agreement 与本轮要求。'
+                                     '已改变的目标、方案和验收逐项用 decision + supersedes 更新，'
+                                     '下次才做的约定用 kind=plan 写全参数、起点、顺序和条件，标注待实现。'
+                                     '保留有效边界，确认新对话能独立执行后，在 ready 中传 agreement_checked=true。'
+                                     '无需用户再次确认。')
                 ref = self._checkpoint(state, config, records, token, summary.strip(), actor,
                                        'round', checks.strip())
                 reference = ref['id']
@@ -310,15 +402,58 @@ class Workspace:
             self._save(state, 'progress', actor, summary.strip(), phase=phase, task=task['id'], reference=reference)
         return self.view()
 
-    def decision(self, expected, text, actor='human'):
+    def decision(self, expected, text, actor='human', supersedes=None, kind=None):
         if not text.strip():
             raise ValueError('决定或待办不能为空')
         with locked(self.root):
             s, c, records, token = self._capture()
             self._expect(expected, token)
-            s['decisions'].append({'id': uuid.uuid4().hex, 'at': now(), 'text': text, 'actor': actor,
-                                   'task': s['task']['id'] if s['task'] else None})
-            self._save(s, 'decision', actor, text)
+            item = {'id': uuid.uuid4().hex, 'at': now(), 'text': text.strip(), 'actor': actor,
+                    'task': s['task']['id'] if s['task'] else None}
+            live = active_decisions(s)
+            if supersedes is not None:
+                prior = next((x for x in live if x['id'] == supersedes), None)
+                if not prior:
+                    raise Conflict('只能更新当前生效的决定，请重新读取')
+                if 'kind' in prior:
+                    if kind is not None and kind != prior['kind']:
+                        raise ValueError('不能将一项项目协议替换为其他类别')
+                    kind = prior['kind']
+                item['supersedes'] = supersedes
+            if kind is not None:
+                if kind not in AGREEMENT_KINDS:
+                    raise ValueError('未知的项目协议类别')
+                if kind == 'goal' and any(d.get('kind') == kind and d['id'] != supersedes for d in live):
+                    raise Conflict('已有项目目标，请更新原目标')
+                item['kind'] = kind
+            for proposal in s['proposals']:
+                if proposal['status'] == 'pending':
+                    proposal.setdefault('task_basis', self._task_basis(s))
+            s['decisions'].append(item)
+            s['decision_revision'] = item['id']
+            s['verification'] = None
+            self._save(s, 'decision', actor, item['text'], decision=item['id'])
+        return self.view()
+
+    def hold(self, expected, path, release=False, actor='ai'):
+        """Persist an explicit user request to leave a file or directory alone."""
+        with locked(self.root):
+            s, c, records, token = self._capture()
+            self._expect(expected, token)
+            target = cli.safe_path(self.root, path)
+            holds = s.setdefault('holds', [])
+            if release:
+                if path not in holds:
+                    raise ValueError('该路径没有暂停编辑')
+                holds.remove(path)
+            elif path not in holds:
+                if path not in records and not (target.is_dir() and any(
+                        cli.covered(name, path) for name in records)):
+                    raise ValueError('请选择已纳入项目的文件或目录')
+                holds.append(path)
+            else:
+                return self.view()
+            self._save(s, 'release' if release else 'hold', actor, path)
         return self.view()
 
     def language(self):
@@ -338,13 +473,16 @@ class Workspace:
         if self.language() != language:
             json_write(self.meta / 'language.json', language)
 
-    def context(self):
+    def context(self, path='', intent='routine', confirmed=False):
         view = self.view()
         if not view['configured']:
             raise ValueError('先接入项目')
-        state, _, records, token = self._capture()
+        state, config, records, token = self._capture()
         self._expect(view['token'], token)
         accepted = self._reference(state)
+        if path:
+            cli.safe_path(self.root, path)
+        advice = next_action(state, config, accepted, path, intent, confirmed)
         changes = view['report']['changes']
         paths = changes['added'] + changes['modified'] + changes['deleted']
         diffs = []
@@ -359,7 +497,10 @@ class Workspace:
                           'truncated': diff is not None and len(diff) > 4000})
         latest = state['handoffs'][-1] if state['handoffs'] else None
         return {'project': view['config'], 'task': state['task'], 'token': token,
-                'accepted': state['accepted'], 'decisions': state['decisions'],
+                'accepted': state['accepted'], 'decisions': view['active_decisions'],
+                'agreement': view['agreement'],
+                'holds': state.get('holds', []), 'next_action': advice,
+                'target': {'path': path, 'hash': records.get(path, {}).get('hash')} if path else None,
                 'progress': view['current_progress'],
                 'unreviewed_changes': changes, 'task_changes': view['task_changes'], 'diffs': diffs,
                 'diffs_truncated': len(paths) > 30,
@@ -367,7 +508,14 @@ class Workspace:
                 'latest_handoff': {k: latest[k] for k in ('status', 'note', 'todos', 'changes')} if latest else None,
                 'pending': [{k: v for k, v in p.items() if k != 'content'} for p in view['pending']],
                 'rule_findings': view['report']['findings'], 'issues': state.get('issues', []),
-                'instructions': '先读取实际变化；外部修改者未知。有分歧使用提案。'}
+                'instructions': ('agreement 是该项目的长期协议，task 只描述本轮工作。'
+                                 '已确认的首轮方案随 task.agreement 保存。后续约定用 decision 按类别记录。'
+                                 '“下次再做”也要现在写入 plan，标明待实现，并记全参数、顺序、范围和条件。'
+                                 '交付前检查协议能否独立还原需求，不能只在 next_step 留下功能名。'
+                                 'decisions 仅含生效决定，未分类记录不自动视为长期协议。更新时用 supersedes 指向原 id。'
+                                 '按 next_action 处理对应工作，避开 holds。修改已有文本用 act --action edit，'
+                                 '提交读取时的 expected、path、source_hash、唯一原文 old 和替换内容 new。'
+                                 '冲突时重读并保留外部编辑，不要直接覆盖。')}
 
     def _proposal_target(self, path, config, records):
         target = cli.safe_path(self.root, path)
@@ -376,6 +524,46 @@ class Workspace:
         if path not in records and target.exists():
             raise ValueError('磁盘上已有该路径，扫描中未找到同名文件；请核对目录或文件名大小写')
         return target
+
+    def edit(self, expected, path, source_hash, old, new):
+        """Apply a unique, local text edit based on the assistant's actual read."""
+        with locked(self.root):
+            state, config, records, token = self._capture()
+            self._expect(expected, token)
+            target = self._proposal_target(path, config, records)
+            accepted = self._reference(state)
+            advice = next_action(state, config, accepted, path, 'routine', False)
+            if advice['action'] != 'act':
+                raise Conflict('暂停该文件的编辑：' + advice['reason'])
+            if (state['task'] or {}).get('status') != 'active':
+                raise ValueError('请先启动已确认的任务')
+            if not any(cli.covered(path, e['path']) for e in config['entries']):
+                raise ValueError('目标不在项目地图中')
+            info = records.get(path)
+            if not info or info['hash'] != source_hash:
+                raise Conflict('文件与读取时不一致，请重新读取并保留外部修改')
+            text = info['text']
+            if text is None or not old or text.count(old) != 1:
+                raise Conflict('需要可读取的文本和唯一匹配的原文，请重新读取')
+            data = text.replace(old, new, 1).encode('utf-8')
+            if text_bytes(data) is None or not data.strip():
+                raise ValueError('仅支持非空且不超过 1 MB 的 UTF-8 文本')
+            original = target.stat()
+            if original.st_nlink != 1:
+                raise ValueError('请先核对硬链接文件的其他用途')
+
+            def recheck(staged):
+                # Run after staging and fsync. Editors outside ClearProject do not take our lock.
+                cli.safe_path(self.root, path)
+                current = target.stat()
+                if (current.st_ino != original.st_ino or current.st_mode != original.st_mode
+                        or current.st_nlink != 1 or cli.digest(target) != source_hash):
+                    raise Conflict('写入前文件又有变化，已保留磁盘内容，请重新读取')
+                staged.chmod(stat.S_IMODE(original.st_mode) & 0o777)
+
+            if old != new:
+                atomic(target, data, before_replace=recheck)
+            return {'path': path, 'changed': old != new}
 
     def propose(self, expected, path, content, reason, actor='ai', base=None,
                 based_on_current=False, source_hash=None):
@@ -420,7 +608,11 @@ class Workspace:
     @staticmethod
     def _task_basis(state):
         task = state['task']
-        return fingerprint({key: task[key] for key in ('id', 'title', 'goal', 'criteria')}) if task else None
+        basis = {key: task[key] for key in ('id', 'title', 'goal', 'criteria')} if task else {}
+        # Preserve legacy receipts on upgrade until the next change of agreement.
+        if 'decision_revision' in state:
+            basis['decision_revision'] = state['decision_revision']
+        return fingerprint(basis) if basis else None
 
     def proposal(self, proposal_id):
         state, config, records, token = self._capture()
@@ -453,6 +645,8 @@ class Workspace:
                 raise ValueError('提案不存在或已处理')
             path = p['path']
             if choice != 'keep':
+                if any(cli.covered(path, entry) for entry in s.get('holds', [])):
+                    raise Conflict('该路径正在人工编辑，请稍后再试')
                 if 'task_basis' in p and p['task_basis'] != self._task_basis(s):
                     raise Conflict('任务目标或要求已改变，请保留当前文件并让 AI 重新提案')
                 self._proposal_target(path, c, records)

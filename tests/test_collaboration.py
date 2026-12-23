@@ -29,6 +29,200 @@ class CollaborationTests(unittest.TestCase):
         self.ws.task(self.token(), '共同修改报告', '保留人的补充并增加统计解释', ['保留人工说明', '分析核对通过'])
         self.ws.begin(self.token(), 'ai')
 
+    def test_linked_cli_first_task_saves_agreement_atomically(self):
+        data = dict(expected=self.token(), title='首轮', goal='生成报告', criteria=['打开报告'], actor='ai')
+        with self.assertRaisesRegex(ValueError, '先给用户方案'):
+            act(self.root, 'task', dict(data, agreement={'goal': '分析', 'plan': '比较'}), local=True)
+        data['confirmation'] = 'approved'
+        for invalid in (None, {'goal': '分析'}, {'goal': '分析', 'plan': ['比较'], 'boundary': [123]},
+                        {'goal': ['甲', '乙'], 'plan': ['比较']}, {'goal': '分析', 'plan': '比较', 'fake': 'x'}):
+            payload = dict(data, agreement=invalid) if invalid is not None else data
+            with self.assertRaises(ValueError):
+                act(self.root, 'task', payload, local=True)
+            self.assertIsNone(self.ws.context()['task'])
+            self.assertEqual(self.ws.context()['decisions'], [])
+            self.assertEqual(self.token(), data['expected'])
+        agreement = dict(goal='分析学习空间', plan=['比较三个地点', '比较三个地点'], boundary=['保留原表'],
+                         acceptance=['样本数正确'])
+        saved = act(self.root, 'task', dict(data, agreement=agreement), local=True)
+        task = saved['state']['task']
+        self.assertEqual(len(saved['active_decisions']), 4)
+        self.assertTrue(all(d['task'] == task['id'] and d['actor'] == 'ai' for d in saved['active_decisions']))
+        self.ws.begin(self.token())
+        self.ws.update_task(self.token(), '小修', '调整字号', ['标题可读'])
+        self.assertEqual(Workspace(self.root).context()['agreement'], saved['agreement'])
+
+    def test_cli_continuation_requires_assistant_check_and_retains_pending_details(self):
+        act(self.root, 'task', dict(expected=self.token(), title='报告', goal='整理结果', criteria=['可读'],
+            agreement={'goal': '比较学习空间', 'plan': ['展示均值']}, confirmation='approved'), local=True)
+        self.ws.begin(self.token())
+        def complete(summary, **kwargs):
+            return act(self.root, 'progress', dict(expected=self.token(), summary=summary, phase='ready', **kwargs),
+                       local=True)
+        complete('首轮')
+        complete('首轮')  # receipt retry
+        with self.assertRaisesRegex(ValueError, 'agreement_checked'):
+            complete('修改')
+        self.ws.decision(self.token(), '待实现：按上午 9 时起的记录筛选', actor='ai', kind='plan')
+        complete('修改', agreement_checked=True)
+        complete('修改', agreement_checked=True)
+        restored = Workspace(self.root)
+        self.assertIn('上午 9 时', restored.context()['agreement']['plan'][-1]['text'])
+        self.assertEqual(len([r for r in restored.history() if r.get('kind') == 'round']), 2)
+
+    def test_cli_reuses_existing_agreement(self):
+        self.ws.decision(self.token(), '分析访问量', kind='goal')
+        data = dict(expected=self.token(), title='任务', goal='表格', criteria=['可读'], confirmation='existing')
+        with self.assertRaises(Conflict):
+            act(self.root, 'task', dict(data, agreement={'goal': '替代', 'plan': '比较'}), local=True)
+        saved = act(self.root, 'task', dict(data, agreement={'plan': ['按月比较']}), local=True)
+        self.assertEqual(saved['agreement']['goal'][0]['text'], '分析访问量')
+        self.assertEqual(saved['agreement']['plan'][0]['text'], '按月比较')
+
+    def test_project_agreement_is_independent_from_round_and_other_roots(self):
+        self.task()
+        self.ws.decision(self.token(), '本轮只改按钮')
+        self.assertFalse(any(self.ws.context()['agreement'].values()))
+        for kind, text in [('goal', '离线刷题'), ('plan', '本地存储'), ('boundary', '保留笔记'),
+                           ('acceptance', '刷新保留进度')]:
+            act(self.root, 'decision', {'expected': self.token(), 'kind': kind, 'text': text})
+        agreement = self.ws.context()['agreement']
+        self.assertEqual(agreement['goal'][0]['text'], '离线刷题')
+        self.ws.update_task(self.token(), '改色', '更新按钮配色', ['蓝色'])
+        self.ws.progress(self.token(), 'ready', '已更新配色')
+        self.assertEqual(Workspace(self.root).context()['agreement'], agreement)
+        other = Workspace(create_demo(Path(self.temp.name) / 'other', ready=True))
+        self.assertNotIn('离线刷题', str(other.context()['agreement']))
+        self.assertEqual(self.ws.view()['agreement'], agreement)
+
+    def test_agreement_replacement_preserves_kind_and_history(self):
+        self.ws.decision(self.token(), '原始描述')
+        old_id = self.ws.context()['decisions'][0]['id']
+        v = self.ws.decision(self.token(), '目标 A', kind='goal', supersedes=old_id)
+        goal = v['agreement']['goal'][0]
+        with self.assertRaises(Conflict):
+            self.ws.decision(self.token(), '目标 B', kind='goal')
+        with self.assertRaises(ValueError):
+            self.ws.decision(self.token(), '偷换类别', kind='plan', supersedes=goal['id'])
+        with self.assertRaises(ValueError):
+            self.ws.decision(self.token(), '其他', kind='invalid')
+        v = self.ws.decision(self.token(), '目标 B', supersedes=goal['id'])
+        self.assertEqual([x['text'] for x in v['agreement']['goal']], ['目标 B'])
+        self.assertEqual(len(v['state']['decisions']), 3)
+
+    def test_route_by_scope_and_authorization(self):
+        self.task()
+        def action(**kw):
+            return self.ws.context(**kw)['next_action']['action']
+        self.assertEqual(action(path='report.md'), 'act')
+        for intent in ('plan', 'destructive', 'external'):
+            self.assertEqual(action(intent=intent), 'communicate')
+            self.assertEqual(action(intent=intent, confirmed=True), 'act')
+        self.assertEqual(action(intent='unclear', confirmed=True), 'communicate')
+        self.assertEqual(action(path='data/usage.csv', confirmed=True), 'communicate')
+        self.ws.issue(self.token(), text='统计口径待定')
+        self.assertEqual(action(), 'communicate')
+
+    def test_pause_one_path_and_continue_another_across_sessions(self):
+        self.task()
+        self.ws.hold(self.token(), 'results')
+        second = Workspace(self.root)
+        self.assertEqual(second.context(path='results/summary.json')['next_action']['action'], 'wait')
+        self.assertEqual(second.context(path='report.md')['next_action']['action'], 'act')
+        h = second.file('results/summary.json')
+        with self.assertRaisesRegex(Conflict, 'human_editing'):
+            second.edit(h['token'], h['path'], h['hash'], '18', '42')
+        second.hold(self.token(), 'results', release=True)
+        self.assertEqual(self.ws.context(path=h['path'])['next_action']['action'], 'act')
+
+    def test_guarded_edit_preserves_later_human_content_and_mode(self):
+        self.task()
+        target = self.root / 'report.md'
+        target.chmod(0o755)
+        mode = target.stat().st_mode
+        first = self.ws.file(target.name)
+        target.write_bytes(target.read_bytes() + '手写笔记'.encode())
+        for token in (first['token'], self.token()):
+            with self.assertRaises(Conflict):
+                self.ws.edit(token, target.name, first['hash'], '18', '18.0')
+        latest = self.ws.file(target.name)
+        payload = dict(expected=latest['token'], path=target.name, source_hash=latest['hash'],
+                       old='18', new='18.0')
+        with self.assertRaises(ValueError):
+            act(self.root, 'edit', payload)
+        act(self.root, 'edit', payload, local=True)
+        self.assertEqual(target.read_bytes(), latest['current'].replace('18', '18.0').encode())
+        self.assertEqual(target.stat().st_mode, mode)
+
+    def test_paused_file_cannot_be_overwritten_through_a_proposal(self):
+        self.task()
+        view = self.ws.propose(self.token(), 'report.md', '替换内容', '测试暂停')
+        proposal = view['pending'][0]['id']
+        self.ws.hold(self.token(), 'report.md')
+        for mode in ('apply', 'merge'):
+            with self.assertRaisesRegex(Conflict, '人工编辑'):
+                self.ws.resolve(self.token(), proposal, mode, '测试暂停', content='合并')
+        self.ws.resolve(self.token(), proposal, 'keep', '保留原文件')
+
+    def test_upgrading_legacy_decisions_keeps_existing_progress(self):
+        from clearproject.storage import json_write
+        self.task()
+        self.ws.progress(self.token(), 'ready', '旧版结果')
+        state = self.ws._state()
+        state['decisions'] = [{'id': 'legacy', 'text': '原约定'}]
+        json_write(self.root / '.clearproject/collaboration.json', state)
+        self.assertEqual(self.ws.context()['progress']['summary'], '旧版结果')
+        self.ws.decision(self.token(), '新约定', supersedes='legacy')
+        self.assertIsNone(self.ws.context()['progress'])
+        self.assertEqual([d['text'] for d in self.ws.context()['decisions']], ['新约定'])
+
+    def test_edit_catches_changes_during_staging(self):
+        self.task()
+        from clearproject.storage import atomic
+        target = self.root / 'report.md'
+        first = self.ws.file(target.name)
+        def racing_write(path, data, **kw):
+            path.write_bytes(b'human edit')
+            atomic(path, data, **kw)
+        with patch('clearproject.workspace.atomic', side_effect=racing_write):
+            with self.assertRaises(Conflict):
+                self.ws.edit(first['token'], target.name, first['hash'], '18', '18.0')
+        self.assertEqual(target.read_bytes(), b'human edit')
+        self.assertFalse(list(self.root.glob('.write-*')))
+
+    def test_edit_rejects_ambiguous_protected_and_binary_targets(self):
+        self.task()
+        (self.root / 'results/test.bin').write_bytes(b'x\x00y')
+        for path, snippet in [('report.md', '#'), ('report.md', ''), ('data/usage.csv', '12'),
+                              ('results/test.bin', 'x')]:
+            before = self.ws.file(path)
+            with self.assertRaises(ValueError):
+                self.ws.edit(before['token'], path, before['hash'], snippet, 'x')
+            self.assertEqual(self.ws.file(path)['hash'], before['hash'])
+
+    def test_decisions_supersede_only_named_item_and_invalidate_stale_work(self):
+        self.task()
+        self.ws.decision(self.token(), '保留人工说明')
+        self.ws.decision(self.token(), '16–19')
+        prior = self.ws.context()['decisions'][-1]['id']
+        self.ws.progress(self.token(), 'ready', '已按原时段完成')
+        self.assertIn(prior, self.ws.history()[0]['decisions'])
+        before = self.ws.verify(self.token(), allow_exec=True)
+        self.assertTrue(before['verification_current'])
+        p = self.ws.propose(self.token(), 'report.md', '16–19', '旧时段')['pending'][0]
+        v = act(self.root, 'decision', dict(expected=self.token(), text='17–20', supersedes=prior))
+        self.assertFalse(v['verification_current'])
+        self.assertIsNone(v['current_progress'])
+        self.assertTrue(v['pending'][0]['goal_changed'])
+        with self.assertRaises(Conflict):
+            self.ws.resolve(self.token(), p['id'], 'apply', '旧方案')
+        with self.assertRaises(Conflict):
+            self.ws.decision(self.token(), '过期分支', supersedes=prior)
+        self.ws.decision(self.token(), '18–21', supersedes=v['active_decisions'][-1]['id'])
+        live = Workspace(self.root).context()['decisions']
+        self.assertEqual([x['text'] for x in live], ['保留人工说明', '18–21'])
+        self.assertEqual(len(self.ws.view()['state']['decisions']), 4)
+
     def test_round_history_preserves_each_result_and_deduplicates_retries(self):
         self.task()
         accepted = self.ws.view()['state']['accepted']
@@ -89,6 +283,23 @@ class CollaborationTests(unittest.TestCase):
         result = self.ws.progress(self.token(), 'ready', '重试成功')
         self.assertIsNotNone(result['state']['progress']['reference'])
         self.assertEqual(len(self.ws.history()), len(before) + 1)
+
+    def test_first_round_still_compares_to_start_after_intermediate_review(self):
+        self.task()
+        start = self.ws.context()['task']['start']
+        (self.root / 'summary.txt').write_text('第一轮', encoding='utf-8')
+        self.ws.review(self.token(), '已经核对新增文件', acknowledge=True)
+        self.ws.progress(self.token(), 'ready', '记录首轮')
+        first = next(r for r in self.ws.history() if r.get('kind') == 'round')
+        self.assertEqual(first['parent'], start)
+        self.assertEqual(first['changes']['added'], ['summary.txt'])
+        self.ws.checkpoint(self.token(), '人工留存')
+        manual = self.ws.view()['state']['latest_checkpoint']
+        (self.root / 'summary.txt').write_text('第二轮', encoding='utf-8')
+        self.ws.progress(self.token(), 'ready', '记录次轮')
+        second = next(r for r in self.ws.history() if r.get('kind') == 'round')
+        self.assertEqual(second['parent'], manual)
+        self.assertEqual(second['changes']['modified'], ['summary.txt'])
 
     def test_manual_checkpoint_handles_old_state_and_binary_files(self):
         state = self.ws._state()

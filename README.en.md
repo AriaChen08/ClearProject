@@ -27,13 +27,13 @@ Install the Codex skill once. It defaults to `~/.agents/skills/clearproject` and
 | macOS / Linux | `python3 run.py install-skill` | `python3 run.py workbench --root "/path/to/project"` |
 | Windows | `py -3 run.py install-skill` | `py -3 run.py workbench --root "C:\path\to\project"` |
 
-Open the **target project** in a new Codex conversation. Try “Use ClearProject to add a city filter to this site.” If needed, name the skill explicitly with `$clearproject`. Confirm the folder, plan and acceptance criteria before starting a new build. Continue giving feedback in chat.
+Open the **target project** in a new Codex conversation. Try “Use ClearProject to add a city filter to this site.” If needed, name the skill explicitly with `$clearproject`. Confirm the folder, plan and acceptance criteria before starting a new build. After linking, reopen the same directory and simply describe the change, e.g. “Reduce each practice set to three questions.” Installing the skill alone does not enroll unrelated folders. On the first linked CLI task the assistant saves the confirmed project goal and plan alongside the task. No separate form is required.
 
-When the assistant records a completed round using the CLI, it receives a link to **Changes**. If the link is missing, ask for the workbench or run the command above. To host it in the foreground, use `python3 run.py serve --root "/path/to/project" --port 0 --open` and stop with Ctrl+C.
+When the assistant records a completed round using the CLI, it links to **Overview** by default. Open **Changes** to compare files. If the link is missing, ask for the workbench or run the command above. To host it in the foreground, use `python3 run.py serve --root "/path/to/project" --port 0 --open` and stop with Ctrl+C.
 
 ### Interface language
 
-Use the language selector in the sidebar or mobile header.
+Use the language selector in the header.
 
 - **Auto** follows the latest conversation language reported for this project. Until then, a Chinese browser uses Chinese and other browsers use English.
 - **中文** or **English** pins the interface for this browser and project. Select Auto to follow the assistant again. Blocking cookies can prevent the choice from persisting.
@@ -55,9 +55,19 @@ Automatic sync requires an assistant that reads project instructions and can run
 
 **Upgrading an existing project:** Keep its `.clearproject` directory. Stop the old server and use the new toolkit. If the installed skill is outdated, move the old skill outside the skills directory, preserve your customizations and install again. Run `link-agent` once per existing project to refresh the guide and local command path, then reopen the assistant. If a stale link still points to the old process, launch `serve --port 0` with the project root to get a fresh address.
 
+## Edit together
+
+Use your usual conversation. No second approval in the workbench is needed.
+
+- **“Change the button to blue.”** Small changes within the agreed plan proceed directly. The assistant asks about unresolved choices or missing permission for a new plan, data deletion or publishing.
+- **“I'm editing the homepage. Work on something else.”** The assistant puts that path on hold across sessions. Say “I'm done with the homepage” to resume from disk. Even without a hold, guarded edits check the version read and the exact text before writing. The assistant can retry independent edits after rereading.
+- **“Move the peak period to 17:00–20:00.”** The assistant links the new decision to the previous one. New sessions receive current decisions. Find prior versions under **Handoff → Current decisions**. Previous proposals and checks need reevaluation.
+
+The assistant interprets your request and calls the tools. Guarded edits cover mapped, editable UTF-8 files up to 1 MB. They cannot intercept external editors, direct writes, generators or unsaved input. Earlier decisions without explicit replacement links remain active.
+
 ## Check work and hand it off
 
-- **Overview** shows the current goal and progress. **Files** lists paths and roles.
+- **Overview** shows the project’s goal, approach, constraints, acceptance criteria and searchable file tree. Expand **Current task** for this round only. The assistant can record established agreements for older projects without a form. General instructions are under **Project tools → Assistant rules**. Expand a folder or preview a file directly. **Project tools → Files** lists paths and roles.
 - **Changes** compares against confirmation or task start when available. Save a manual checkpoint to distinguish your own edits from the next round.
 - **History** saves a round when the assistant registers `progress ready`. It does not watch every keystroke. Saving does not approve proposals or change the review baseline.
 - **Project tools → Handoff** shows acceptance criteria, checks, shared decisions and handoff records. A new session can read them from the same folder.

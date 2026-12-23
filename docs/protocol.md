@@ -47,7 +47,7 @@ clearproject history --root /项目
 clearproject proposal --root /项目 --proposal-id 提案ID
 ```
 
-`clearproject serve --root /项目 --port 0 --json` 启动本机工作台并在首行输出 project、url、changes_url 和 handoff_url。链接在该服务运行期间使用，分别进入项目概览、文件改动与交接。先核对 project 再向用户提供链接。
+`clearproject serve --root /项目 --port 0 --json` 启动本机工作台并在首行输出 project、url、changes_url 和 handoff_url。链接在该服务运行期间使用，分别进入项目概览、文件改动与交接。默认给 url，用户要看文件变化或交接时给对应直达链接。先核对 project 再向用户提供链接。首页的 agreement 只汇总本项目当前生效且已分类的长期决定。task、progress 和通用规则单独展示。受鉴权保护的 GET /api/protocol 只读本项目的 .clearproject/RULES.md 原文。
 
 写操作：`clearproject act --root /项目 --action 名称 --payload @请求.json`。`--payload -` 可从标准输入读 UTF-8 JSON。读取上下文会提供当前未确认差异的摘要、任务累计变化、最近确认和最近交接。HTTP 使用对应 `POST /api/名称`，只接受 JSON、同源请求和会话令牌。工作台自动携带令牌；不要将进程会话令牌当成持久 API 密钥共享。
 
@@ -60,11 +60,13 @@ clearproject proposal --root /项目 --proposal-id 提案ID
 | configure | config：完整项目配置；校验后保存并刷新导航 |
 | review | note，actor 默认 human，allow_protected 默认 false，acknowledge 默认 false；保存共同确认内容 |
 | checkpoint | note、actor 默认 human；保存独立内容节点，不更新 accepted 或检查基线 |
-| task | title、goal、criteria 文本列表、actor；新建待开始任务 |
+| task | title、goal、criteria（文本列表）、actor。已接入助手的首个命令行任务由助手声明 confirmation（approved 为已回复确认，delegated 为明确要求直接执行，existing 为已有约定内的修改），用 agreement 同时保存已确认的项目协议。goal 是唯一总目标，plan、boundary、acceptance 用字符串数组。至少要有总目标和方案，已用 decision 登记的类别无需再传。校验失败不会写入任务或部分协议。 |
 | update-task | title、goal、criteria；修改当前目标并清除旧验证 |
 | begin | actor 默认 ai；开始任务，必须已审阅地图及实际内容 |
-| progress | phase 为 working / ready / blocked，summary 为进度说明，可附 checks、next_step、actor。记录本轮磁盘和目标；ready 自动保存 kind=round 的内容历史、parent、task、checks、changes，返回 progress.reference。相同目标、文件、说明和验证的重复 ready 复用记录，不执行交接。 |
-| decision | text、actor；保存已确定的理由或备注 |
+| progress | phase 为 working / ready / blocked，summary 为进度说明，可附 checks、next_step、actor。记录本轮磁盘和目标；ready 自动保存 kind=round 的内容历史、parent、task、checks、changes，返回 progress.reference。相同目标、文件、说明和验证的重复 ready 复用记录，不执行交接。带有 confirmation 的同一任务再次交付时，助手核对现行约定和待实现需求后传 agreement_checked=true。这是助手自查声明，工具不会读取对话或独立判定语义。 |
+| decision | text、actor。修改一条生效约定时附 supersedes，值为旧决定的 id。仅允许替代当前决定。kind 可选 goal（项目总目标，限一项）、plan（实施方案）、boundary（项目边界）、acceptance（项目验收标准）。替换时继承类别。未分类的决定仍可在交接中查看，不能直接当作项目协议。 |
+| hold | path 为现有文件或目录。用户主动告知正在编辑时由助手登记，结束后传 release=true。 |
+| edit | 仅本地 CLI。path、source_hash、old、new，要求任务进行中、原文唯一、内容和令牌未过期。 |
 | issue | text 创建问题；或 issue_id＋resolution 保存处理决定 |
 | propose | path、content 完整 UTF-8 文本、reason、actor 默认 ai、可选 base 历史引用，或同时传 based_on_current=true 与 source_hash（新文件为 null）；当前内容指纹须匹配，只生成提案 |
 | resolve | proposal_id、choice=keep/apply/merge、note；merge 需要 content；保护内容还需 allow_protected=true |
@@ -93,6 +95,14 @@ clearproject proposal --root /项目 --proposal-id 提案ID
 规则检查不理解全部业务语义，actor 也不提供身份认证。程序验证通过表示配置命令返回成功，是否覆盖完成标准由使用者核对。浏览器演示和单元测试属于开发检查，不能转述为真人效率研究。
 
 逐轮比较可以用 `diff --path 文件 --ref 前一节点ID --to 本轮节点ID`，省略 `--to` 时仍比较当前磁盘文件。HTTP 对应 `/api/file?path=文件&ref=前一节点&to=本轮节点`。`checkpoint` 与 `progress ready` 不改变 accepted；历史按状态事件中的提交凭据发布，写入冲突或中断产生的未提交节点不在历史列表展示。
+
+## 选择下一步与安全编辑
+
+助手从对话判断意图，调用 `context --path report.md --intent routine`。routine 表示已定范围内的小改，plan 表示新路线，destructive 表示破坏性操作，external 表示外部操作，unclear 表示关键条件不明。只有用户已明确授权本次范围时才附 `--confirmed`。返回的 `next_action.action` 是 act、communicate 或 wait。这是协作建议，不能授予权限。holds 记录明确暂停的路径，其他路径可以继续。暂停路径不能通过 edit 或应用提案写入。
+
+助手以 `diff --path report.md` 返回的 current、token、hash 为依据，提交 `act --action edit --payload -`，请求含 expected（token）、path、source_hash（hash）、old（唯一片段）和 new。只替换一处，不删除或新建文件。先检查项目、目标、保护和指纹，暂存后再核对原文件，最后原子替换。冲突时重新读取并保留人工修改，不得只刷新令牌。外部编辑器不共享锁，最终核对与替换之间仍存在极短的竞争窗口。原始写入、生成器、大文件和二进制文件需要另行保护。
+
+`context.decisions` 只返回生效项，`status.state.decisions` 保留完整链条。旧项目不推断替代关系。新增或替换决定会使旧验证、当前进度和未处理提案的依据失效。由助手同步修改冲突的任务描述和验收条件。每轮存档保存当时生效的决定 id。
 
 ## 工作台语言同步
 

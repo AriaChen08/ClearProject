@@ -45,6 +45,13 @@ print('分析完成，平均值与样本数核对通过')
         config.update(reviewed=True, name='学习空间报告 · 协作练习')
         state = ws.configure(config, state['token'])
         state = ws.review(state['token'], '已核对随包提供的虚构练习材料', acknowledge=True)
+        for kind, text in (
+            ('goal', '用一份报告比较三个学习空间的访问量。'),
+            ('plan', '从 data/usage.csv 读取数据，用 analyze.py 计算平均值。'),
+            ('boundary', '保留原始表格和报告中由同学补写的使用说明。'),
+            ('acceptance', '报告里的样本数和平均值与原始表格一致。'),
+        ):
+            state = ws.decision(state['token'], text, kind=kind)
         state = ws.task(state['token'], '补充报告的统计说明', '根据 CSV 补充均值的计算，保留人的限定。',
                         ['写清楚三项数据和计算', '保留人的限定'])
         ws.begin(state['token'], actor='human')

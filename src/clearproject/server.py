@@ -21,7 +21,7 @@ from .workspace import Workspace
 
 WEB = Path(__file__).parent / 'web'
 MAX_BODY = 2 * 1024 * 1024
-WORKBENCH_API = 2  # Require language sync support when reusing a running server.
+WORKBENCH_API = 5  # The overview reads the project agreement separately from task state.
 WORKBENCH_FILE = '.clearproject/workbench.json'
 
 
@@ -159,6 +159,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(ws.view())
             if url.path == '/api/connect':
                 return self.send({'prompt': connection_prompt(ws.root)})
+            if url.path == '/api/protocol':
+                rules = ws.meta / 'RULES.md'
+                if (is_redirect(ws.meta) or is_redirect(rules) or not rules.is_file()
+                        or rules.stat().st_size > 1024 * 1024):
+                    return self.send({'text': None})
+                return self.send({'text': rules.read_text(encoding='utf-8-sig')})
             if url.path == '/api/context':
                 return self.send(ws.context())
             if url.path == '/api/file':

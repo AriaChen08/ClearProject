@@ -54,6 +54,32 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.request('GET', '/api/state', extra={'Host': 'evil.example'})[0], 403)
         self.assertEqual(self.request('GET', '/api/state')[0], 200)
 
+    def test_mapped_ignored_folders_are_visible_without_listing_contents(self):
+        ws = self.server.workspace
+        view = ws.view()
+        config = view['config']
+        config['ignore'].append('/results')
+        data = ws.configure(config, view['token'])
+        self.assertIn({'path': 'results', 'ignored': True}, data['mapped_directories'])
+        self.assertFalse(any(f['path'].startswith('results/') for f in data['files']))
+
+    def test_project_rules_preview_is_authenticated_read_only_and_fixed(self):
+        ws = self.server.workspace
+        before = ws.view()['token']
+        self.assertEqual(self.request('GET', '/api/protocol', auth=False)[0], 403)
+        path = self.root / '.clearproject/RULES.md'
+        code, body, _ = self.request('GET', '/api/protocol?path=collaboration.json')
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)['text'], path.read_text(encoding='utf-8'))
+        self.assertEqual(ws.view()['token'], before)
+        path.unlink()
+        self.assertIsNone(json.loads(self.request('GET', '/api/protocol')[1])['text'])
+        try:
+            path.symlink_to(self.root / 'report.md')
+        except OSError:
+            return  # Windows may disable symlinks for unprivileged users.
+        self.assertIsNone(json.loads(self.request('GET', '/api/protocol')[1])['text'])
+
     def test_conversation_language_is_project_scoped_and_does_not_change_history(self):
         ws = self.server.workspace
         before = ws.view()
@@ -136,6 +162,16 @@ class ServerTests(unittest.TestCase):
                                    '--payload', json.dumps(payload)]), 0)
         receipt = json.loads(output.getvalue())
         self.assertEqual(receipt['workbench']['changes_url'], self.server.origin + '/#changes')
+        self.assertEqual(receipt['reply_link'], '[查看项目协议与目录](' + self.server.origin + '/)')
+        ws.set_language('en')
+        payload['expected'] = receipt['token']
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(['act', '--root', str(self.root), '--action', 'progress',
+                                   '--payload', json.dumps(payload)]), 0)
+        translated = json.loads(output.getvalue())
+        self.assertEqual(translated['reply_link'], '[View project agreement and files](' + self.server.origin + '/)')
+        self.assertEqual(translated['current_progress']['reference'], receipt['current_progress']['reference'])
         self.assertIn('report.md', receipt['task_changes']['modified'])
 
     def test_read_routes_and_rejects_traversal_and_metadata(self):

@@ -28,6 +28,8 @@ const actionNames = {
   get update_task() { return tr("更新目标"); },
   get begin() { return tr("开始任务"); },
   get decision() { return tr("记录决定"); },
+  get hold() { return tr("暂停编辑"); },
+  get release() { return tr("恢复编辑"); },
   get issue() { return tr("处理待确认事项"); },
   get propose() { return tr("提出修改"); },
   get resolve() { return tr("处理提案"); },
@@ -267,16 +269,23 @@ window.addEventListener("hashchange", guarded(() => {
   const requested = location.hash.slice(1);
   if (state) return navigate(sharedPages.has(requested) ? requested : "overview");
 }));
+document.addEventListener("click", (event) => {
+  const menu = document.querySelector(".nav-more[open]");
+  if (menu && !menu.contains(event.target)) menu.open = false;
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") document.querySelector(".nav-more[open]")?.removeAttribute("open");
+});
 function render() {
   settingsDirty = false;
   applyLanguage();
   const primary = [
     ["overview", tr("项目概览")],
-    ["files", tr("项目文件")],
     ["changes", tr("最新改动")],
     ["history", tr("修改历史")],
   ];
   const secondary = [
+    ["files", tr("项目文件")],
     ["tasks", tr("交接")],
     ["settings", tr("项目设置")],
   ];
@@ -287,7 +296,12 @@ function render() {
   };
   const more = E("details", { class: "nav-more" },
     E("summary", {}, tr("项目工具")),
-    E("div", {}, secondary.map(navItem), button(tr("助手接入"), connectAssistant)),
+    E("div", {}, secondary.map(navItem), button(tr("助手接入"), connectAssistant),
+      button(tr("助手协作规则"), showProtocol),
+      button(tr("关于工作台"), () => dialog(tr("关于工作台"), [
+        E("p", {}, document.querySelector(".workbench-about p").textContent),
+        E("p", {class: "root"}, state.root),
+      ], []))),
   );
   $("navigation").replaceChildren(...(state?.configured
     ? [...primary.map(navItem), more] : []));
@@ -339,95 +353,132 @@ function needsReview() {
   return !state.state.accepted || state.configuration_changed ||
     Object.values(state.report.changes).some((paths) => paths.length);
 }
-function resultDetails() {
-  const delta = state.task_changes;
-  const count = delta.added.length + delta.modified.length + delta.deleted.length;
-  const verification = state.state.verification;
-  const details = [];
-  if (count) details.push((isEnglish() ? `Files changed since task start: ${count}.` : `从任务起点算起，共有 ${count} 个文件变化。`));
-  if (state.verification_current && verification)
-    details.push(verification.passed ? tr("当前文件的自动核验已通过。") : tr("当前文件的自动核验有失败项。"));
-  else if (verification)
-    details.push(tr("文件或配置有变化，先前的自动核验需要重跑。"));
-  return { count, description: details.join("") };
-}
-function nextAction() {
-  const task = state.state.task;
-  const start = () => post("begin", { actor: "human" });
-  if (!state.config.reviewed)
-    return [tr("先确认项目设置"), tr("核对重要文件和来源，保存后就能建立共同起点。"), tr("查看项目设置"), () => navigate("settings")];
-  if (!state.state.accepted)
-    return [tr("确认项目起点"), tr("确认当前文件，方便之后对比修改。"), tr("确认项目起点"), reviewDialog];
-  if (!task)
-    return [tr("写下这次的目标"), tr("你和助手会读到同一份目标和完成标准。"), tr("新建任务"), () => taskDialog(false)];
-  if (["planned", "blocked"].includes(task.status))
-    return needsReview()
-      ? [tr("先看看文件有什么变化"), tr("确认当前文件后，再从这里开始任务。"), tr("查看改动"), () => navigate("changes")]
-      : [tr("任务已就绪"), "", task.status === "blocked" ? tr("继续任务") : tr("开始任务"), start];
-  if (task.status === "done" || (state.current_progress?.phase === "ready" && !state.current_progress.files_changed)) {
-    const result = resultDetails();
-    const done = task.status === "done";
-    return [
-      done ? tr("这项任务已交接") : tr("本轮结果已保存"),
-      result.description || (done ? tr("可查看交接记录。") : tr("可查看保存后的文件与核验记录。")),
-      result.count || !done ? tr("查看文件改动") : tr("查看交接"),
-      () => navigate(result.count || !done ? "changes" : "tasks"),
-    ];
+const expandedFolders = new Set();
+let treeQuery = "";
+
+function projectDirectory() {
+  const search = E("input", {type: "search", placeholder: tr("搜索文件"),
+    "aria-label": tr("搜索文件"), value: treeQuery});
+  const listing = E("div", {class: "directory"});
+  const purposes = new Map(state.config.entries.map((e) => [e.path, e.purpose]));
+  const held = state.state.holds || [];
+
+  function renderRows() {
+    const q = treeQuery.trim().toLowerCase();
+    const root = new Map();
+    let matches = 0;
+    const folders = new Map((state.mapped_directories || []).map((item) => [item.path, item]));
+    for (const file of [...state.files, ...folders.values()]) {
+      if (q && !file.path.toLowerCase().includes(q)) continue;
+      if (q && ++matches > 100) break;
+      let level = root;
+      let path = "";
+      for (const name of file.path.split("/")) {
+        path = path ? path + "/" + name : name;
+        if (!level.has(name)) level.set(name, {name, path, children: new Map()});
+        level = level.get(name).children;
+      }
+    }
+    function rows(level) {
+      return Array.from(level.values()).sort((a, b) =>
+        Number(!!b.children.size || folders.has(b.path)) - Number(!!a.children.size || folders.has(a.path)) ||
+        a.name.localeCompare(b.name, undefined, {numeric: true})).map(({name, path, children}) => {
+        const folder = children.size > 0 || folders.has(path);
+        const busy = held.some((p) => p === path || path.startsWith(p + "/"));
+        const purpose = busy ? tr("正在人工编辑") : purposes.get(path);
+        const label = [
+          E("span", {class: folder ? "folder-icon" : "file-icon", "aria-hidden": "true"}),
+          E("span", {class: "tree-name"}, name),
+          purpose ? E("span", {class: busy ? "tree-note held" : "tree-note"}, purpose) : null,
+        ];
+        const title = purpose ? path + " · " + purpose : path;
+        if (!folder) return E("button", {class: "tree-file", type: "button", title,
+          onclick: guarded(() => showFile(path, null, false, "", true))}, label);
+        const subtree = E("div", {class: "subtree"});
+        const node = E("details", {class: "tree-folder"}, E("summary", {title}, label), subtree);
+        const populate = () => {
+          if (node.open && !subtree.childElementCount) {
+            if (children.size) subtree.append(...rows(children));
+            else subtree.append(E("p", {class: "subtle"}, folders.get(path)?.ignored
+              ? tr("此目录未纳入扫描。") : tr("没有可显示的文件。")));
+          }
+        };
+        node.open = !!q || expandedFolders.has(path);
+        populate();
+        node.ontoggle = () => {
+          populate();
+          if (!q && node.isConnected) {
+            if (node.open) expandedFolders.add(path);
+            else expandedFolders.delete(path);
+          }
+        };
+        return node;
+      });
+    }
+    listing.replaceChildren(...rows(root));
+    if (!root.size) listing.append(E("p", {class: "subtle"}, tr("没有匹配的文件。")));
+    if (matches > 100) listing.append(E("p", {class: "subtle"}, tr("仅显示前 100 项，请缩小搜索范围。")));
   }
-  if (needsReview())
-    return [tr("项目文件有新改动"), tr("助手保存文件后，这里会显示变化。"), tr("查看改动"), () => navigate("changes")];
-  if ((state.state.issues || []).some((issue) => issue.status === "open"))
-    return [tr("有问题等你确认"), tr("记录决定后，助手下次接续就能看到。"), tr("查看问题"), () => {
-      navigate("tasks");
-      const details = document.querySelector("#content .expandable");
-      if (details) details.open = true;
-    }];
-  if (state.verification_current && state.state.verification?.passed)
-    return [tr("可以准备交接"), tr("验证已通过。核对完成标准，然后保存交接。"), tr("去交接"), () => navigate("tasks")];
-  if (!Object.values(state.assistants).some((entry) => entry.ready))
-    return [tr("选择你的助手"), tr("接入一次，之后从助手里直接继续任务。"), tr("接入助手"), connectAssistant];
-  return [tr("可以在助手里继续"), tr("让助手打开这个项目。工作台会显示保存后的文件变化。"), "", null];
+  search.oninput = () => { treeQuery = search.value; renderRows(); };
+  renderRows();
+  return E("section", {class: "home-tree"},
+    E("div", {class: "home-line"}, E("h2", {}, tr("项目目录")), search), listing);
 }
+
+async function showProtocol() {
+  const {text} = await get("/api/protocol");
+  dialog(tr("助手协作规则"), [E("div", {class: "protocol-text"}, text || tr("未找到项目协作规则。"))], []);
+}
+
 function overview() {
   const task = state.state.task;
   const progress = state.current_progress;
-  const phaseName = {working: tr("正在进行"), ready: tr("本轮已完成"), blocked: tr("需要处理")};
-  const changedCount = Object.values(state.report.changes).reduce((sum, paths) => sum + paths.length, 0);
-  const rounds = state.state.events.filter((event) => event.action === "progress" && event.phase === "ready" && event.reference).length;
-  const [title, description, label, action] = nextAction();
+  const phase = {working: tr("正在进行"), ready: tr("本轮已完成"), blocked: tr("需要处理")};
+  const status = task?.status === "done" ? statusNames.done
+    : progress?.phase === "ready" && progress.files_changed ? tr("完成后有新修改")
+    : progress ? phase[progress.phase] : task ? statusNames[task.status] : "";
+  const agreement = state.agreement || {};
+  const protectedPaths = [...new Set([...state.config.protected,
+    ...state.config.entries.filter((e) => e.role === "source").map((e) => e.path)])];
+  const criteria = task?.criteria || [];
+  const list = (items) => E("ul", {class: "agreement-list"}, items.map((item) =>
+    E("li", {}, item.length > (isEnglish() ? 125 : 55)
+      ? E("details", {class: "long-point"}, E("summary", {}, E("span", {}, item)))
+      : item)));
+  const goal = agreement.goal?.[0]?.text;
+  const sections = [["plan", tr("实施方案")], ["boundary", tr("项目边界")], ["acceptance", tr("验收标准")]]
+    .flatMap(([key, title]) => {
+      const items = (agreement[key] || []).map((d) => d.text);
+      if (!items.length) return [];
+      return [E("h3", {}, title), list(items.slice(0, 3)),
+        items.length > 3 ? expandable(tr("查看其余条目"), list(items.slice(3))) : null];
+    });
+  const open = (state.state.issues || []).filter((x) => x.status === "open");
   return [
-    heading(state.config.name, tr("本地项目")),
-    E("section", {class: "section overview-focus"},
-      E("div", {class: "focus-top"},
-        E("span", {class: "eyebrow"}, tr("当前任务")),
-        progress ? badge(progress.files_changed && progress.phase === "ready" ? tr("完成后有新修改") : phaseName[progress.phase],
-          progress.phase === "blocked" || progress.files_changed ? "warn" : progress.phase === "ready" ? "good" : "") : null),
-      E("h2", {class: "focus-title"}, task?.title || tr("准备开始")),
-      progress ? E("p", {class: "focus-summary"}, progress.summary.length > 150
-        ? progress.summary.slice(0, 150) + tr("…") : progress.summary)
-        : E("p", {class: "subtle"}, task ? tr("等待助手记录进度。") : tr("在 AI 对话里提出需求，从这里查看结果。")),
-      progress ? E("p", {class: "caption"}, tr("更新于 ") + when(progress.at)) : null,
-      task ? expandable(tr("任务与验证详情"),
-        E("p", {}, task.goal),
-        E("ul", {class: "task-criteria"}, task.criteria.map((item) => E("li", {}, item))),
-        progress?.summary.length > 150 ? E("p", {}, progress.summary) : null,
-        progress?.checks ? E("p", {}, tr("验证 · ") + progress.checks) : null,
-        progress?.next_step ? E("p", {}, tr("下一步 · ") + progress.next_step) : null,
-        button(tr("修改目标"), () => taskDialog(true), "small")) : null,
-    ),
-    E("div", {class: "overview-links"},
-      buttonCard(tr("项目文件"), isEnglish() ? `Files: ${state.files.length} · Search by path` : state.files.length + " 个文件，按路径查找", tr("打开目录"), () => navigate("files")),
-      buttonCard(tr("修改记录"), isEnglish() ? `Rounds: ${rounds} · Changed files: ${changedCount}` : rounds + " 轮完成记录 · " + changedCount + " 个文件有变化", tr("查看记录"), () => navigate("history"))),
-    expandable(tr("接下来可以做什么"), E("h3", {}, title), description ? E("p", {}, description) : null,
-      action ? button(label, action, "small") : null),
-    expandable(tr("项目位置与接入"), E("p", {class: "root"}, state.root),
-      button(tr("助手接入"), connectAssistant, "small")),
+    E("header", {class: "home-title"},
+      E("div", {class: "project-name"}, E("h1", {title: state.root}, state.config.name),
+        status ? badge(status, progress?.phase === "ready" && !progress.files_changed ? "good" : "") : null),
+      task ? E("details", {class: "last-progress"},
+        E("summary", {}, E("span", {}, tr("本轮任务") + " · " + task.title)),
+        E("div", {}, E("p", {}, task.goal),
+          criteria.length ? list(criteria) : null,
+          progress ? E("p", {}, progress.summary) : null,
+          progress?.checks ? E("p", {}, tr("验证 · ") + progress.checks) : null,
+          progress?.next_step ? E("p", {}, tr("下一步 · ") + progress.next_step) : null,
+          progress ? E("time", {}, when(progress.at)) : null,
+          open.length ? expandable(tr("待确认问题"), list(open.map((x) => x.text))) : null,
+          state.state.holds?.length ? E("p", {class: "held"}, tr("正在人工编辑") + " · " + state.state.holds.join(", ")) : null)) : null),
+    E("div", {class: "project-home"},
+      E("section", {class: "agreement"},
+        E("div", {class: "home-line"}, E("h2", {}, tr("项目协议"))),
+        goal ? E("p", {class: "goal"}, goal) : null,
+        sections,
+        !goal && !sections.length ? E("p", {class: "subtle"}, tr("尚未记录项目协议。确认方案后，助手会在这里保存长期约定。")) : null,
+        protectedPaths.length ? expandable(tr("受保护的文件"), list(protectedPaths)) : null,
+        !state.config.reviewed || !state.state.accepted ?
+          button(tr("查看项目设置"), () => navigate("settings"), "text-action") : null),
+      projectDirectory()),
   ];
-}
-function buttonCard(title, description, label, action) {
-  return E("section", {class: "section overview-link"},
-    E("h2", {}, title), E("p", {class: "subtle"}, description),
-    button(label + " →", action, "text-action"));
 }
 function events() {
   if (!state.state.events.length)
@@ -524,7 +575,7 @@ function diffPreview(diff) {
           }, line + "\n"))
       : tr("没有文本差异。"));
 }
-async function showFile(path, ref = null, preferDiff = false, comparisonLabel = "") {
+async function showFile(path, ref = null, preferDiff = false, comparisonLabel = "", preview = false) {
   const data = await get(
     "/api/file?path=" +
       encodeURIComponent(path) +
@@ -535,7 +586,9 @@ async function showFile(path, ref = null, preferDiff = false, comparisonLabel = 
     E("p", { class: "subtle file-location" }, path),
     E("p", { class: "subtle" }, isEnglish() ? "Compare with " + comparisonLabel : "对照" + comparisonLabel + "查看这个文件。"),
   ] : [];
-  if (data.current !== null) {
+  if (preview && data.current !== null) {
+    body.push(E("pre", {class: "current-preview"}, data.deleted ? tr("文件已删除") : data.current));
+  } else if (data.current !== null) {
     const compare = E("div", { class: "text-panels" },
       E("div", {}, E("h3", {}, comparisonLabel || (ref ? tr("历史内容") : tr("上次确认"))),
         E("pre", {}, data.previous === null ? tr("未保存文本内容") : data.previous)),
@@ -572,7 +625,7 @@ async function showFile(path, ref = null, preferDiff = false, comparisonLabel = 
     );
   }
   const actions = data.deleted ? [] : [download(path)];
-  if (data.current !== null && !comparisonLabel)
+  if (!preview && data.current !== null && !comparisonLabel)
     actions.push(
       button(
         tr("提出文本修改"),
@@ -902,9 +955,22 @@ function tasks() {
       button(tr("记录处理决定"), () => resolveIssueDialog(x.id), "small"),
     ),
   );
-  const decisions = state.state.decisions.map((x) =>
-    E("div", { class: "event" }, E("time", {}, when(x.at)), E("p", {}, x.text)),
-  );
+  const active = state.active_decisions ?? state.state.decisions;
+  const previous = new Map(state.state.decisions.map((d) => [d.id, d]));
+  const decisions = active.slice().reverse().map((x) => {
+    const history = [];
+    const seen = new Set([x.id]);
+    let prior = previous.get(x.supersedes);
+    while (prior && !seen.has(prior.id)) {
+      seen.add(prior.id);
+      history.push(E("p", {}, when(prior.at), " · ", prior.text));
+      prior = previous.get(prior.supersedes);
+    }
+    return E("div", { class: "list-row decision-row" },
+      E("div", {}, E("p", {}, x.text), E("time", {}, when(x.at)),
+        history.length ? expandable(tr("已替代的决定"), history) : null),
+      button(tr("更新决定"), () => decisionDialog(x), "small text-action"));
+  });
   const receipts = state.state.handoffs
     .slice(-3)
     .reverse()
@@ -949,10 +1015,12 @@ function tasks() {
         t?.status === "active" ? button(tr("核对并交付"), deliverDialog, "primary") : null,
       ),
     ),
+    state.state.holds?.length ? section(tr("正在人工编辑"), state.state.holds.map((path) =>
+      E("p", {}, path))) : null,
+    section(tr("当前决定"), decisions, button(tr("添加决定"), () => decisionDialog(), "small")),
     expandable(tr("任务详情与讨论") + (open.length ? (isEnglish() ? ` (${open.length} open)` : `（${open.length} 个待确认问题）`) : ""),
       current,
       section(tr("待确认问题"), issues, button(tr("提出待确认问题"), issueDialog, "small")),
-      section(tr("共同决定"), decisions, button(tr("添加决定"), decisionDialog, "small")),
       expandable(tr("最近操作"), events()),
     ),
     receipts.length && t?.status !== "done" ? expandable(tr("最近交付"), receipts) : null,
@@ -993,11 +1061,11 @@ function taskDialog(edit) {
     ],
   );
 }
-function decisionDialog() {
-  const text = field(tr("已经确定的选择、理由或补充说明"), "", "textarea");
+function decisionDialog(prior) {
+  const text = field(tr("已经确定的选择、理由或补充说明"), prior?.text || "", "textarea");
   const expected = state.token;
   dialog(
-    tr("记录共同决定"),
+    prior ? tr("更新决定") : tr("记录共同决定"),
     [text.node],
     [
       button(
@@ -1005,7 +1073,7 @@ function decisionDialog() {
         async () => {
           await post(
             "decision",
-            { text: text.input.value, actor: "human" },
+            { text: text.input.value, actor: "human", ...(prior ? { supersedes: prior.id } : {}) },
             expected,
           );
           close();
@@ -1448,7 +1516,7 @@ async function connectAssistant() {
 }
 $("refresh").onclick = guarded(async () => {
   await load();
-  message(tr("已重新读取实际项目文件。"));
+  message("");
 });
 let settingsDirty = false;
 $("content").addEventListener("input", () => {
@@ -1497,15 +1565,15 @@ pollLanguage().then(load).catch((error) => {
 });
 // Never replace an open editor with background refreshes. Explicit saves use its original token.
 setInterval(() => {
-  if (!modal.open && !document.hidden && page === "overview" && !document.querySelector(".nav-more[open], .expandable[open]"))
+  if (!modal.open && !document.hidden && page === "overview" && !document.querySelector(".nav-more[open], .expandable[open], .long-point[open], .last-progress[open], .home-tree input:focus"))
     get("/api/state").then((fresh) => {
-      if (modal.open || page !== "overview" || document.querySelector(".nav-more[open], .expandable[open]")) return;
+      if (modal.open || page !== "overview" || document.querySelector(".nav-more[open], .expandable[open], .long-point[open], .last-progress[open], .home-tree input:focus")) return;
       $("connection").textContent = tr("本机");
       if (fresh.token !== state?.token || fresh.configured !== state?.configured) {
         state = fresh;
         render();
       }
     }).catch((error) => {
-      $("connection").textContent = tr("连接中断：") + error.message;
+      message(tr("连接中断：") + error.message, true);
     });
 }, 15000);

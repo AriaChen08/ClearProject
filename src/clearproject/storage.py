@@ -26,7 +26,7 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
 
-def atomic(path, data):
+def atomic(path, data, *, before_replace=None):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(prefix='.write-', dir=path.parent)
@@ -35,6 +35,8 @@ def atomic(path, data):
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
+        if before_replace:
+            before_replace(Path(name))
         os.replace(name, path)
     finally:
         if os.path.exists(name):

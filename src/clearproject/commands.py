@@ -75,7 +75,7 @@ def run(args):
     if args.command == 'status':
         result = ws.view()
     elif args.command == 'context':
-        result = ws.context()
+        result = ws.context(path=args.path, intent=args.intent, confirmed=args.confirmed)
         if args.language:
             ws.set_language(args.language)
     elif args.command == 'history':
@@ -94,11 +94,19 @@ def run(args):
         else:
             text = args.payload
         payload = json.loads(text)
-        result = act(args.root, args.action, payload)
+        result = act(args.root, args.action, payload, local=True)
         if args.action == 'progress' and payload.get('phase') == 'ready':
             from .server import ensure_workbench
             try:
-                result['workbench'] = ensure_workbench(ws.root)
+                links = ensure_workbench(ws.root)
+                result['workbench'] = links
+                # A ready response can contain long diffs. Keep a directly usable link at the top.
+                english = ws.language() == 'en'
+                label = 'View project agreement and files' if english else '查看项目协议与目录'
+                link = f"[{label}]({links['url']})"
+                result = {'reply_link': link, **result}
+                result['instructions'] = ('Include reply_link in the final answer after checking workbench.project.'
+                                          if english else '核对 workbench.project 后，在最终回复附上 reply_link 链接。')
             except (OSError, ValueError) as exc:
                 result['workbench'] = {'error': str(exc)}
     print(json.dumps(result, ensure_ascii=False, indent=2))

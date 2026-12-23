@@ -243,6 +243,9 @@ def main(argv=None):
                                           'serve', 'workbench', 'demo', 'status', 'context', 'act', 'history', 'diff', 'proposal', 'connect', 'link-codex', 'link-agent', 'install-skill'])
     parser.add_argument('--root', help='项目目录；demo 未指定时创建独立练习目录')
     parser.add_argument('--language', choices=('zh', 'en'), help='context: sync the conversation language with the workbench')
+    parser.add_argument('--intent', choices=('routine', 'plan', 'destructive', 'external', 'unclear'),
+                        default='routine', help='context: classify the requested operation')
+    parser.add_argument('--confirmed', action='store_true', help='context: user already approved this exact scope')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--note', default='', help='本次任务与变更原因')
     parser.add_argument('--accept', action='store_true', help='明确更新检查基线')
